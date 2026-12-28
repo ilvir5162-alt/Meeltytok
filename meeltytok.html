@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Meeltytok</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#000;color:#fff;font:14px system-ui,sans-serif;height:100vh;height:100dvh;display:flex;flex-direction:column}
+  header,footer{display:flex;gap:6px;padding:8px;align-items:center;justify-content:center;flex-wrap:wrap}
+  header b{color:#8DD1B0;margin-right:auto}
+  button,select{background:#1a1a1a;color:#fff;border:1px solid #8DD1B0;border-radius:18px;padding:8px 12px;font:inherit}
+  button.on{background:#8DD1B0;color:#000}
+  main{flex:1;min-height:0;position:relative}
+  iframe{width:100%;height:100%;border:0}
+  #info{padding:0 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+</style>
+</head>
+<body>
+<header>
+  <b>Meeltytok</b>
+  <select id="region">
+    <option value="KZ">Казахстан</option>
+    <option value="RU">Россия</option>
+    <option value="UZ">Узбекистан</option>
+    <option value="KG">Кыргызстан</option>
+    <option value="TR">Турция</option>
+    <option value="US">США</option>
+    <option value="JP">Япония</option>
+    <option value="KR">Корея</option>
+  </select>
+  <button id="favs">Избранное</button>
+</header>
+<main><iframe id="player" allow="autoplay; fullscreen; encrypted-media" title="Видео"></iframe></main>
+<div id="info">Загрузка…</div>
+<footer>
+  <button id="prev">Назад</button>
+  <button id="sound">Звук</button>
+  <button id="like">В избранное</button>
+  <button id="auto">Авто</button>
+  <button id="next">Дальше</button>
+</footer>
+<script>
+const $ = id => document.getElementById(id);
+const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } };
+const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+
+let region = read('mt_region', 'KZ');
+let favs = read('mt_favs', []);
+let auto = read('mt_auto', true);
+let list = [], i = 0, showingFavs = false, sound = false, busy = false, gen = 0;
+
+const send = type => $('player').contentWindow.postMessage({ type, 'x-tiktok-player': true }, '*');
+
+async function load() {
+  if (busy) return false;
+  busy = true;
+  const mine = gen;
+  $('info').textContent = 'Загрузка…';
+  try {
+    const r = await fetch('https://www.tikwm.com/api/feed/list?count=12&region=' + encodeURIComponent(region));
+    const json = await r.json();
+    if (json.code !== 0 || !Array.isArray(json.data)) throw new Error(json.msg || 'пустой ответ');
+    if (mine !== gen) return false;
+    const fresh = json.data
+      .map(v => ({ id: String(v.video_id), title: v.title || '', author: v.author?.unique_id || '' }))
+      .filter(v => /^\d+$/.test(v.id) && !list.some(x => x.id === v.id));
+    list.push(...fresh);
+    return fresh.length > 0;
+  } catch (e) {
+    $('info').textContent = 'Не удалось загрузить: ' + e.message + '. Нажмите «Дальше».';
+    return false;
+  } finally { busy = false; }
+}
+
+function show() {
+  const v = list[i];
+  if (!v) return;
+  $('player').src = 'https://www.tiktok.com/player/v1/' + v.id + '?autoplay=1&rel=0';
+  $('info').textContent = '@' + v.author + ' ' + v.title;
+  $('like').className = favs.some(f => f.id === v.id) ? 'on' : '';
+}
+
+async function next() {
+  if (i + 1 < list.length) { i++; show(); return; }
+  if (showingFavs) { i = 0; show(); return; }
+  if (await load()) { i = Math.min(i + 1, list.length - 1); show(); }
+}
+
+function reset(items) {
+  gen++; list = items; i = 0; busy = false;
+  $('player').src = 'about:blank';
+}
+
+async function start() {
+  showingFavs = false; $('favs').className = '';
+  reset([]);
+  if (await load()) show();
+}
+
+addEventListener('message', e => {
+  if (e.source !== $('player').contentWindow || e.origin !== 'https://www.tiktok.com') return;
+  const d = e.data;
+  if (!d || !d['x-tiktok-player']) return;
+  if (d.type === 'onPlayerReady') { send(sound ? 'unMute' : 'mute'); send('play'); }
+  if (d.type === 'onStateChange' && d.value === 0) { auto ? next() : send('play'); }
+});
+
+$('next').onclick = next;
+$('prev').onclick = () => { if (i > 0) { i--; show(); } };
+$('sound').onclick = () => { sound = !sound; $('sound').className = sound ? 'on' : ''; send(sound ? 'unMute' : 'mute'); };
+$('auto').onclick = () => { auto = !auto; write('mt_auto', auto); $('auto').className = auto ? 'on' : ''; };
+$('like').onclick = () => {
+  const v = list[i];
+  if (!v) return;
+  favs = favs.some(f => f.id === v.id) ? favs.filter(f => f.id !== v.id) : [...favs, v];
+  write('mt_favs', favs);
+  $('like').className = favs.some(f => f.id === v.id) ? 'on' : '';
+};
+$('favs').onclick = () => {
+  if (showingFavs) return start();
+  if (!favs.length) { $('info').textContent = 'В избранном пока пусто.'; return; }
+  showingFavs = true; $('favs').className = 'on';
+  reset([...favs]); show();
+};
+$('region').value = region;
+$('region').onchange = e => { region = e.target.value; write('mt_region', region); start(); };
+$('auto').className = auto ? 'on' : '';
+start();
+</script>
+</body>
+</html>
